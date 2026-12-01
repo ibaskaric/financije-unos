@@ -1,0 +1,10 @@
+{
+  "name": "Financije – unos",
+  "short_name": "Financije",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1d3b5c",
+  "theme_color": "#1d3b5c",
+  "icons": [{"src": "ikona.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

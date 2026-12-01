@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="hr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d3b5c">
+<title>Financije – unos</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="ikona.svg" type="image/svg+xml">
+<style>
+:root{--bg:#f3f5f7;--card:#fff;--ink:#1f2933;--ink2:#5b6773;--line:#d9dee3;--acc:#2a6db0;--bad:#c23b3b;--good:#1f7a3f;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#12171d;--card:#1b222b;--ink:#e6eaee;--ink2:#9aa5b1;--line:#2c3642;--acc:#5ea1e6;--bad:#ef7676;--good:#5cc483}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);padding-bottom:env(safe-area-inset-bottom)}
+header{background:#1d3b5c;color:#fff;padding:12px 16px;display:flex;align-items:center;gap:10px}
+header h1{font-size:18px;font-weight:500;margin:0;flex:1}
+header small{opacity:.75;font-size:12px}
+main{padding:12px;max-width:560px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+h2{font-size:15px;font-weight:600;margin:0 0 10px;color:var(--acc)}
+label{display:block;font-size:13px;color:var(--ink2);margin-bottom:10px}
+input,select{display:block;width:100%;font:inherit;font-size:17px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);margin-top:3px}
+input.iznos{font-size:26px;text-align:right;font-variant-numeric:tabular-nums}
+.red{display:flex;gap:10px}.red>*{flex:1}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:12px}
+.seg button{flex:1;border:0;background:none;color:var(--ink);font:inherit;padding:10px 4px}
+.seg button.on{background:var(--acc);color:#fff}
+.btn{display:block;width:100%;font:inherit;font-weight:600;padding:13px;border-radius:10px;border:1px solid var(--acc);background:var(--acc);color:#fff;margin-top:4px}
+.btn.s{background:none;color:var(--acc)}
+.btn:disabled{opacity:.45}
+.lst{list-style:none;margin:0;padding:0}
+.lst li{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.lst li:first-child{border-top:0}
+.lst .o{flex:1;min-width:0}
+.lst .o small{display:block;color:var(--ink2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lst .i{font-variant-numeric:tabular-nums;white-space:nowrap}
+.minus{color:var(--bad)}.plus{color:var(--good)}
+.x{border:0;background:none;color:var(--ink2);font-size:20px;padding:0 4px}
+.note{font-size:12.5px;color:var(--ink2);margin:8px 0 0}
+.toast{position:fixed;left:12px;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));background:#1f2933;color:#fff;padding:12px 14px;border-radius:10px;font-size:14px;box-shadow:0 6px 20px rgba(0,0,0,.3)}
+.prazno{color:var(--ink2);font-size:14px;text-align:center;padding:10px}
+.tag{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-left:4px;color:var(--ink2)}
+</style>
+</head>
+<body>
+<header><h1>Financije</h1><small id="izv"></small></header>
+<main id="m"></main>
+<div class="toast" id="toast" hidden></div>
+<input type="file" id="dat" accept="application/json,.json,text/plain,.txt" hidden>
+<script>
+'use strict';
+// Stranica za unos troškova na mobitelu. Ne šalje ništa na internet: podaci (financije-mobitel.json iz dashboarda)
+// učitavaju se iz datoteke, zapisi se čuvaju na mobitelu i šalju preko "Dijeli" u Proton Drive, odakle ih dashboard uvozi.
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const sum = a => a.reduce((s, v) => s + v, 0);
+const r2 = v => Math.round(v * 100) / 100;
+const nf = new Intl.NumberFormat('hr-HR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fVal = (v, val) => nf.format(v) + (val === 'USD' ? ' $' : ' €');
+const iso = d => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const danas = () => iso(new Date());
+const fDat = d => `${d.slice(8)}.${d.slice(5, 7)}.`;
+// iznos: zarez je decimalni; "2.350" bez zareza znači tisuće
+const iznos = s => {
+  s = String(s ?? '').replace(/\s/g, '');
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  else if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  const v = parseFloat(s); return isFinite(v) ? v : NaN;
+};
+const LS = {get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => localStorage.setItem(k, JSON.stringify(v))};
+let P = LS.get('fm-podaci'), Z = LS.get('fm-zapisi') || [], vrsta = 'trosak', toastT;
+const toast = (t, ms = 3500) => { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => e.hidden = true, ms); };
+const racun = id => P?.racuni.find(r => r.id === id);
+const naCekanju = () => Z.filter(z => !z.poslano);
+
+// stanje računa: ono iz dashboarda i učinak zapisa upisanih na mobitelu nakon tog izvoza (iznosi su u eurima)
+function stanja() {
+  return (P?.racuni || []).map(r => {
+    const k = r.valuta === 'USD' ? (P.tecaj || 1) : 1, d = sum(Z.filter(z => z.kreirano > P.izvezeno).map(z =>
+      z.vrsta === 'prijenos' ? (z.uRacun === r.id ? z.iznos : 0) - (z.sRacuna === r.id ? z.iznos : 0) : z.racun === r.id ? (z.vrsta === 'prihod' ? z.iznos : -z.iznos) : 0));
+    return {...r, sada: r.stanje + d * k, d};
+  });
+}
+
+function crtaj() {
+  $('#izv').textContent = P ? `podaci od ${fDat(P.izvezeno.slice(0, 10))} ${new Date(P.izvezeno).toLocaleTimeString('hr-HR', {hour: '2-digit', minute: '2-digit'})}` : '';
+  if (!P) {
+    $('#m').innerHTML = `<div class="card"><h2>Prvo učitaj podatke</h2>
+      <p>Dashboard na računalu u mapu za mobitel (na Proton Driveu) piše datoteku <b>financije-mobitel.json</b> s računima, kategorijama i opisima.</p>
+      <p class="note">Ako je Proton Drive ne nudi u izborniku datoteka, otvori je u aplikaciji Proton Drive, preuzmi je na mobitel pa je ovdje odaberi iz Preuzimanja.</p>
+      <button class="btn" data-a="ucitaj">Učitaj financije-mobitel.json</button></div>`;
+    return;
+  }
+  const cek = naCekanju(), pr = vrsta === 'prijenos', rac = P.racuni.filter(r => pr || r.novac), zadnjiRacun = LS.get('fm-racun') ?? P.racunBudzet;
+  const opcije = (l, odabran) => l.map(r => `<option value="${esc(r.id)}" ${r.id === odabran ? 'selected' : ''}>${esc(r.naziv)}</option>`).join('');
+  const sviZapisi = [...Z.map(z => ({...z, lok: true})), ...P.zadnji.map(z => ({...z, lok: false}))].sort((a, b) => b.datum.localeCompare(a.datum) || (b.lok ? 1 : 0) - (a.lok ? 1 : 0)).slice(0, 25);
+  $('#m').innerHTML = `
+  <div class="card"><form id="f" autocomplete="off">
+    <div class="seg">${[['trosak', 'Trošak'], ['prihod', 'Prihod'], ['prijenos', 'Prijenos']].map(([k, t]) => `<button type="button" data-v="${k}" class="${k === vrsta ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <label>Iznos (€)<input class="iznos" name="iznos" inputmode="decimal" placeholder="0,00" required></label>
+    ${pr ? '' : `<label>Kategorija<input name="kategorija" list="kat" required><datalist id="kat">${(P.kategorije[vrsta] || []).map(k => `<option value="${esc(k)}">`).join('')}</datalist></label>
+    <label id="podL" hidden>Podkategorija<select name="pod"></select></label>
+    <label>Opis<input name="opis" list="opi" placeholder="npr. Spar, Tele2…"><datalist id="opi"></datalist></label>`}
+    <div class="red"><label>${pr ? 'S računa' : 'Račun'}<select name="racun">${opcije(rac, zadnjiRacun)}${pr ? '' : '<option value="">Ne mijenjaj stanje</option>'}</select></label>
+    ${pr ? `<label>Na račun<select name="uRacun">${opcije(P.racuni.filter(r => r.id !== (rac.find(x => x.id === zadnjiRacun) ? zadnjiRacun : rac[0]?.id)), '')}</select></label>` : ''}</div>
+    ${pr ? '<label>Opis<input name="opis"></label>' : ''}
+    <label>Datum<input type="date" name="datum" value="${danas()}" required></label>
+    <button class="btn">Spremi</button>
+  </form></div>
+  <div class="card"><h2>Za slanje (${cek.length})</h2>
+    ${cek.length ? `<ul class="lst">${cek.map(z => red(z, true)).join('')}</ul>
+      <button class="btn" data-a="posalji" style="margin-top:10px">Pošalji u Proton Drive</button>
+      <p class="note">Otvara se "Dijeli": odaberi Proton Drive i mapu koju dashboard čita. Dashboard zapise uveze kad ga sljedeći put otvoriš.</p>` : '<div class="prazno">Sve je poslano.</div>'}</div>
+  <div class="card"><h2>Stanje računa</h2><ul class="lst">${stanja().map(r => `<li><span class="o">${esc(r.naziv)}${r.d ? `<small>s mobitela ${r.d > 0 ? '+' : '−'}${nf.format(Math.abs(r.d))} €</small>` : ''}</span><span class="i">${fVal(r.sada, r.valuta)}</span></li>`).join('')}</ul></div>
+  <div class="card"><h2>Zadnji zapisi</h2><ul class="lst">${sviZapisi.map(z => red(z, false)).join('')}</ul></div>
+  <div class="card"><button class="btn s" data-a="ucitaj">Učitaj novi financije-mobitel.json</button>
+    <p class="note">Učitaj ga kad dashboard uveze tvoje zapise, da stanja i zadnji zapisi budu svježi. Poslani zapisi tada se brišu s mobitela.</p></div>`;
+  veziObrazac();
+}
+function red(z, brisi) {
+  z = {...z, lok: !!z.kreirano};   // zapis upisan na mobitelu ima id računa, a onaj iz dashboarda već naziv
+  const zn = z.vrsta === 'prihod' ? '+' : z.vrsta === 'prijenos' ? '⇄ ' : '−', rn = z.lok ? (z.vrsta === 'prijenos' ? `${racun(z.sRacuna)?.naziv ?? ''} → ${racun(z.uRacun)?.naziv ?? ''}` : racun(z.racun)?.naziv ?? '') : z.racun;
+  return `<li><span class="o">${esc(z.opis || z.kategorija || 'Prijenos')}${z.lok ? `<span class="tag">${z.poslano ? 'poslano' : 'na mobitelu'}</span>` : ''}
+    <small>${esc([fDat(z.datum), [z.kategorija, z.pod].filter(Boolean).join(' / '), rn].filter(Boolean).join(' · '))}</small></span>
+    <span class="i ${z.vrsta === 'trosak' ? 'minus' : z.vrsta === 'prihod' ? 'plus' : ''}">${zn}${nf.format(z.iznos)} €</span>
+    ${brisi ? `<button class="x" data-a="brisi" data-id="${esc(z.id)}" aria-label="Obriši">×</button>` : ''}</li>`;
+}
+function veziObrazac() {
+  const f = $('#f');
+  f.querySelectorAll('.seg button').forEach(b => b.onclick = () => { vrsta = b.dataset.v; crtaj(); $('#f').iznos.focus(); });
+  if (vrsta !== 'prijenos') {
+    // opisi: prvo oni iz odabrane kategorije; odabran poznat opis popuni praznu kategoriju
+    const opisi = () => { const k = f.kategorija.value.trim(), sve = P.opisi.filter(o => o[0] === vrsta), u = sve.filter(o => o[2] === k); $('#opi').innerHTML = (k && u.length ? u : sve).slice(0, 150).map(o => `<option value="${esc(o[1])}">`).join(''); };
+    const pod = () => { const p = P.podkategorije?.[f.kategorija.value.trim()] || []; $('#podL').hidden = !p.length; f.pod.innerHTML = '<option value="">Po opisu (automatski)</option>' + p.map(x => `<option>${esc(x)}</option>`).join(''); };
+    f.kategorija.oninput = () => { opisi(); pod(); };
+    f.opis.onchange = () => { if (!f.kategorija.value.trim()) { const o = P.opisi.find(o => o[0] === vrsta && o[1] === f.opis.value.trim()); if (o) { f.kategorija.value = o[2]; pod(); } } };
+    opisi(); pod();
+  } else {
+    f.racun.onchange = () => { f.uRacun.innerHTML = P.racuni.filter(r => r.id !== f.racun.value).map(r => `<option value="${esc(r.id)}">${esc(r.naziv)}</option>`).join(''); };
+  }
+  f.onsubmit = e => {
+    e.preventDefault();
+    const v = iznos(f.iznos.value);
+    if (!(v > 0)) return toast('Upiši iznos veći od nule.');
+    const z = {id: 'mob' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), datum: f.datum.value, vrsta, iznos: r2(v), opis: f.opis.value.trim(), kreirano: new Date().toISOString(), poslano: null};
+    if (vrsta === 'prijenos') { if (!f.uRacun.value || f.uRacun.value === f.racun.value) return toast('Odaberi dva različita računa.'); Object.assign(z, {sRacuna: f.racun.value, uRacun: f.uRacun.value}); }
+    else { z.kategorija = f.kategorija.value.trim(); if (!z.kategorija) return toast('Upiši kategoriju.'); if (f.pod.value) z.pod = f.pod.value; if (f.racun.value) z.racun = f.racun.value; LS.set('fm-racun', f.racun.value); }
+    Z.push(z); LS.set('fm-zapisi', Z); crtaj();
+    toast(`Spremljeno: ${z.opis || z.kategorija || 'prijenos'} ${nf.format(z.iznos)} €`);
+  };
+}
+
+const AK = {
+  ucitaj: () => $('#dat').click(),
+  brisi: b => { const z = Z.find(x => x.id === b.dataset.id); if (z && confirm(`Obrisati ${z.opis || z.kategorija || 'prijenos'} ${nf.format(z.iznos)} €?`)) { Z = Z.filter(x => x !== z); LS.set('fm-zapisi', Z); crtaj(); } },
+  // Chrome na Androidu dijeli samo neke vrste datoteka, pa se zapisi šalju kao .txt (sadržaj je JSON)
+  posalji: async () => {
+    const cek = naCekanju(); if (!cek.length) return;
+    const t = new Date(), ime = `unos-${danas().replace(/-/g, '')}-${t.toTimeString().slice(0, 8).replace(/:/g, '')}.txt`;
+    const sadrzaj = JSON.stringify({izvor: 'mobitel', verzija: 1, poslano: t.toISOString(), zapisi: cek.map(({kreirano, poslano, ...z}) => z)});
+    const file = new File([sadrzaj], ime, {type: 'text/plain'});
+    try {
+      if (navigator.canShare?.({files: [file]})) await navigator.share({files: [file], title: 'Financije: zapisi s mobitela'});
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = ime; a.click(); URL.revokeObjectURL(a.href); toast('Datoteka je preuzeta; prenesi je u mapu na Proton Driveu.', 6000); }
+      cek.forEach(z => z.poslano = t.toISOString()); LS.set('fm-zapisi', Z); crtaj();
+    } catch (e) { if (e.name !== 'AbortError') toast('Slanje nije uspjelo: ' + e.message, 6000); }
+  },
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) AK[b.dataset.a]?.(b); });
+$('#dat').onchange = async () => {
+  const f = $('#dat').files[0]; $('#dat').value = '';
+  if (!f) return;
+  try {
+    const j = JSON.parse(await f.text());
+    if (!j.racuni || !j.kategorije || !j.izvezeno) throw new Error('to nije financije-mobitel.json iz dashboarda');
+    P = j; LS.set('fm-podaci', P);
+    // poslani zapisi upisani prije ovog izvoza već su u dashboardu
+    const prije = Z.length; Z = Z.filter(z => !z.poslano || z.kreirano > P.izvezeno); LS.set('fm-zapisi', Z);
+    crtaj(); toast(`Podaci učitani.${prije - Z.length ? ` Obrisano ${prije - Z.length} poslanih zapisa.` : ''}`);
+  } catch (e) { toast('Datoteka nije učitana: ' + e.message, 6000); }
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+crtaj();
+</script>
+</body>
+</html>
